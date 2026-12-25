@@ -33,8 +33,41 @@ async def _rebase(name: str) -> dict:
         return await _rebase_locked(target)
 
 
+def _jj_in_use(worktree: dict) -> bool:
+    """Whether jj is used in this linked worktree. Blocking. When that is not clear, yes.
+
+    ``.jj`` alone does not say so: it stays behind when someone goes back to git. But then
+    HEAD is on a branch, while jj itself detaches it, and git wrote here after jj: jj's commands
+    change ``.jj/working_copy``, and git's switch, commit, pull and reset change HEAD or its log.
+    """
+    path = Path(worktree["path"])
+    try:
+        if not (path / ".jj" / "repo").exists():
+            return False
+        if not worktree.get("branch"):
+            return True
+        git_dir = (path / ".git").read_text(encoding="utf-8").removeprefix("gitdir:").strip()
+        # A switch writes HEAD, a commit or pull only its log; reftable keeps both in tables.
+        files = [path / git_dir / name for name in ("HEAD", "logs/HEAD", "reftable/tables.list")]
+        git_ran = max(file.stat().st_mtime_ns for file in files if file.exists())
+        return (path / ".jj" / "working_copy").stat().st_mtime_ns >= git_ran
+    except (OSError, ValueError):
+        return True
+
+
 async def _rebase_locked(target: dict) -> dict:
     path = target["path"]
+    if await asyncio.to_thread(_jj_in_use, target):
+        return {
+            "ok": False,
+            "error": (
+                "refusing to rebase: jj may be in use in this worktree, and `git rebase` would "
+                "give its commits new change IDs -- with jj, run `jj git fetch` and then "
+                '`jj rebase -o "trunk()"` in it; if you went back to git, run '
+                "`git switch <branch>` in it, even if you are on that branch already, and try "
+                "again; if that doesn't help, delete its `.jj` folder"
+            ),
+        }
     st = await repository._git(path, "status", "--porcelain")
     if st is None:
         return {"ok": False, "error": "cannot verify worktree state (git status failed)"}

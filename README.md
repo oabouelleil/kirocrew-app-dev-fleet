@@ -120,7 +120,9 @@ found** and tells you how to name one (see [Settings & data](#settings--data)).
    up, open it from the row: it is a separate Kiro Crew with its own data.
    Stop it when you are done; stopping deletes the pod's data folder.
 4. **Rebase.** **⋯ → Rebase onto base branch** moves the branch onto the latest
-   main. If git finds a conflict, the rebase is undone and the row says so.
+   main. If git finds a conflict, the rebase is undone and the row says so. In a
+   worktree that jj (Jujutsu) uses it changes nothing and tells you what to run
+   instead.
 5. **Make live.** **⋯ → Make live** switches your everyday Kiro Crew to run from
    that checkout after a restart, and a banner offers **Switch back**.
 6. **Clean up.** Choose **Prune merged**, read the review, tick what to remove and

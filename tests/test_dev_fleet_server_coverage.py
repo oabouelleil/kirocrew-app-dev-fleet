@@ -1372,6 +1372,66 @@ async def test_rebase_refuses_main_checkout(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("branch", "git_wrote", "refused"),
+    [
+        pytest.param(None, {"HEAD": -60}, True, id="jj in use"),
+        pytest.param("feat", {"HEAD": -60, "logs/HEAD": -60}, True, id="jj, HEAD on a branch"),
+        pytest.param(None, {"HEAD": 60}, True, id="git ran last, HEAD on no branch"),
+        pytest.param("feat", {"HEAD": 0}, True, id="both at the same time"),
+        pytest.param("feat", {}, True, id="nothing of git's to compare with"),
+        pytest.param("feat", {"HEAD": 60}, False, id="back on git, git switch"),
+        pytest.param("feat", {"HEAD": -60, "logs/HEAD": 60}, False, id="back on git, git commit"),
+        pytest.param("feat", {"HEAD": -60, "reftable/tables.list": 60}, False, id="reftable"),
+    ],
+)
+async def test_rebase_refuses_only_where_jj_may_be_in_use(
+    monkeypatch, tmp_path, branch, git_wrote, refused
+):
+    """The folders are the ones jj and git leave in a linked worktree.
+
+    ``git_wrote`` says how many seconds after jj's last command git wrote each file.
+    """
+    path = tmp_path / "feat"
+    working_copy = path / ".jj" / "working_copy"
+    working_copy.mkdir(parents=True)
+    (path / ".jj" / "repo").write_text("../../main/.jj/repo", encoding="utf-8")
+    git_dir = tmp_path / "main" / ".git" / "worktrees" / "feat"
+    git_dir.mkdir(parents=True)
+    (path / ".git").write_text(f"gitdir: {git_dir}\n", encoding="utf-8", newline="\n")
+    jj_ran = working_copy.stat().st_mtime_ns
+    for name, seconds in git_wrote.items():
+        file = git_dir / name
+        file.parent.mkdir(exist_ok=True)
+        file.touch()
+        os.utime(file, ns=(jj_ran + seconds * 10**9,) * 2)
+    target = {"path": str(path), "branch": branch, "is_main": False}
+    git = AsyncMock(return_value=None)
+    monkeypatch.setattr(repository, "_find_worktree", AsyncMock(return_value=(target, None)))
+    monkeypatch.setattr(repository, "_git", git)
+
+    error = (await worktree_ops._rebase("feat"))["error"]
+
+    if refused:
+        assert "`jj rebase " in error
+        assert "`git switch " in error
+        git.assert_not_awaited()
+    else:
+        assert error == "cannot verify worktree state (git status failed)"
+        git.assert_awaited_once_with(str(path), "status", "--porcelain")
+
+
+@pytest.mark.asyncio
+async def test_rebase_locked_ignores_an_empty_jj_folder(monkeypatch, tmp_path):
+    (tmp_path / ".jj").mkdir()
+    monkeypatch.setattr(repository, "_git", AsyncMock(return_value=None))
+    assert await worktree_ops._rebase_locked({"path": str(tmp_path)}) == {
+        "ok": False,
+        "error": "cannot verify worktree state (git status failed)",
+    }
+
+
+@pytest.mark.asyncio
 async def test_rebase_rejects_concurrent_run(monkeypatch):
     lock = asyncio.Lock()
     await lock.acquire()
